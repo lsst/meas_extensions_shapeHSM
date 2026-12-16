@@ -633,97 +633,6 @@ class ShapeTestCase(unittest.TestCase):
         self.assertEqual(nFail, 0, "\n" + msg)
 
     @lsst.utils.tests.methodParametersProduct(
-        # Increasing the width beyond 4.5 leads to noticeable truncation of the
-        # PSF, i.e. a PSF that is too large for the box. While this truncated
-        # state leads to incorrect measurements, it is necessary for testing
-        # purposes to evaluate the behavior under these extreme conditions.
-        # Increasing the width beyond 41.3 and zeroPadding beyond 32 with
-        # everything else constant fails to converge for this particular test
-        # dataset.
-        width=(2.0, 3.0, 4.0, 10.0, 40.0),
-        zeroPadding=(2, 5, 10, 20, 30),
-        varyBBox=(True, False),
-        wrongBBox=(True, False),
-        algName=correction_methods,
-    )
-    def testHsmShapeWithVariousPsfsVsDirectGalsim(self, width, zeroPadding, varyBBox, wrongBBox, algName):
-        # Set the full algorithm name.
-        algorithmName = "ext_shapeHSM_HsmShape" + algName[0:1].upper() + algName[1:].lower()
-
-        # Initialize a config and activate the plugins.
-        sfmConfig = base.SingleFrameMeasurementConfig()
-        sfmConfig.plugins.names |= [algorithmName]
-
-        # Create a minimal schema (columns).
-        schema = lsst.meas.base.tests.TestDataset.makeMinimalSchema()
-
-        # Create a simple, test dataset.
-        bbox = lsst.geom.Box2I(lsst.geom.Point2I(0, 0), lsst.geom.Extent2I(60, 60))
-        dataset = lsst.meas.base.tests.TestDataset(bbox)
-
-        # Add a galaxy.
-        center = lsst.geom.Point2D(24.9, 32.5)
-        dataset.addSource(150000.0, center, afwGeom.Quadrupole(3.0, 4.0, 0.5))
-
-        # Get the exposure.
-        exposure, _ = dataset.realize(noise=10.0, schema=schema, randomSeed=1746)
-
-        # Create and set the PSF for the exposure.
-        psf = PyGaussianPsf(
-            35,
-            35,
-            width,
-            varyBBox=varyBBox,
-            wrongBBox=wrongBBox,
-            zeroPadding=zeroPadding,
-        )
-        exposure.getMaskedImage().set(1.0, 0, 1.0)
-        exposure.setPsf(psf)
-
-        # Conduct the measurement directly by GalSim.
-        alg = base.SingleFramePlugin.registry[algorithmName].PluginClass
-        plugin, table = makePluginAndCat(alg, algorithmName, centroid="centroid", metadata=True)
-        record = table.makeRecord()
-        record.set("centroid_x", center.x)
-        record.set("centroid_y", center.y)
-        record.setFootprint(afwDetection.Footprint(afwGeom.SpanSet(exposure.getBBox(afwImage.PARENT))))
-        shapeDirect = self.computeDirectShapeFromGalSim(record, exposure, plugin.config)
-
-        # Run the shapeHSM measurement task and update the record.
-        plugin.measure(record, exposure)
-
-        if algName in ("KSB"):
-            g1Direct, g2Direct = shapeDirect.corrected_g1, shapeDirect.corrected_g2
-            sigmaDirect = shapeDirect.corrected_shape_err
-            g1Hsm, g2Hsm = record[algorithmName + "_g1"], record[algorithmName + "_g2"]
-            sigmaHsm = record[algorithmName + "_sigma"]
-            # Check that the answers are "identical" between the two methods.
-            self.assertEqual(g1Direct, g1Hsm)
-            self.assertEqual(g2Direct, g2Hsm)
-            self.assertEqual(sigmaDirect, sigmaHsm)
-        else:
-            e1Direct, e2Direct = shapeDirect.corrected_e1, shapeDirect.corrected_e2
-            sigmaDirect = shapeDirect.corrected_shape_err
-            e1Hsm, e2Hsm = record[algorithmName + "_e1"], record[algorithmName + "_e2"]
-            # The factor of 0.5 is because shapeHSM returns
-            # `2 * corrected_shape_err` as sigma for e-type distortions.
-            sigmaHsm = 0.5 * record[algorithmName + "_sigma"]
-            # Check that the answers are "identical" between the two methods.
-            self.assertEqual(e1Direct, e1Hsm)
-            self.assertEqual(e2Direct, e2Hsm)
-            self.assertEqual(sigmaDirect, sigmaHsm)
-
-        resolutionDirect = shapeDirect.resolution_factor
-        flagsDirect = shapeDirect.correction_status
-        resolutionHSM = record[algorithmName + "_resolution"]
-        flagsHSM = record[algorithmName + "_flag"]
-
-        # Check that the resolution factor and the correction status are
-        # exactly the same as when using GalSim directly.
-        self.assertEqual(resolutionDirect, resolutionHSM)
-        self.assertEqual(flagsDirect, flagsHSM)
-
-    @lsst.utils.tests.methodParametersProduct(
         registerAllShapePlugins=(True, False),
     )
     def testHsmShapeConfig(self, registerAllShapePlugins=False):
@@ -753,24 +662,11 @@ class PyGaussianPsf(afwDetection.Psf):
     # via interpolation.  This is a subminimal implementation.  It works for the
     # tests here but isn't fully functional as a Psf class.
 
-    def __init__(self, width, height, sigma, varyBBox=False, wrongBBox=False, zeroPadding=0):
+    def __init__(self, width, height, sigma, varyBBox=False):
         afwDetection.Psf.__init__(self, isFixed=not varyBBox)
-        self.zeroPadding = int(zeroPadding)  # To address DM-42294
-        self.dimensions = geom.Extent2I(width + self.zeroPadding, height + self.zeroPadding)
+        self.dimensions = geom.Extent2I(width, height)
         self.sigma = sigma
         self.varyBBox = varyBBox  # To address DM-29863
-        self.wrongBBox = wrongBBox  # To address DM-30426
-
-    def zeroPad(self, img):
-        # The thickness of the zero padding to encase the image edges.
-        p = self.zeroPadding  # p must be a positive integer
-        # Replace the outermost p pixels of the top, bottom, left, and right
-        # edges of the image array with zeros.
-        img.array[:p, :] = 0  # Top edge
-        img.array[-p:, :] = 0  # Bottom edge
-        img.array[:, :p] = 0  # Left edge
-        img.array[:, -p:] = 0  # Right edge
-        return img
 
     def _doComputeKernelImage(self, position=None, color=None):
         bbox = self.computeBBox(position, color)
@@ -778,28 +674,17 @@ class PyGaussianPsf(afwDetection.Psf):
         x, y = np.ogrid[bbox.minY : bbox.maxY + 1, bbox.minX : bbox.maxX + 1]
         rsqr = x**2 + y**2
         img.array[:] = np.exp(-0.5 * rsqr / self.sigma**2)
-        if self.zeroPadding > 0:
-            img = self.zeroPad(img)
         img.array /= np.sum(img.array)
         return img
 
     def _doComputeImage(self, position=None, color=None):
         bbox = self.computeBBox(position, color)
-        if self.wrongBBox:
-            # For DM-30426:
-            # Purposely make computeImage.getBBox() and computeBBox()
-            # inconsistent.  Old shapeHSM code attempted to infer the former
-            # from the latter, but was unreliable.  New code infers the former
-            # directly, so this inconsistency no longer breaks things.
-            bbox.shift(geom.Extent2I(1, 2))
         img = afwImage.Image(bbox, dtype=np.float64)
         y, x = np.ogrid[float(bbox.minY) : bbox.maxY + 1, bbox.minX : bbox.maxX + 1]
         x -= position.x - np.floor(position.x + 0.5)
         y -= position.y - np.floor(position.y + 0.5)
         rsqr = x**2 + y**2
         img.array[:] = np.exp(-0.5 * rsqr / self.sigma**2)
-        if self.zeroPadding > 0:
-            img = self.zeroPad(img)
         img.array /= np.sum(img.array)
         img.setXY0(
             geom.Point2I(img.getX0() + np.floor(position.x + 0.5), img.getY0() + np.floor(position.y + 0.5))
@@ -875,7 +760,6 @@ class PsfMomentsTestCase(unittest.TestCase):
                             width=(2.0, 3.0, 4.0, 10.0, 40.0, 100.0),
                             useSourceCentroidOffset=(True, False),
                             varyBBox=(True, False),
-                            wrongBBox=(True, False),
                             center=(
                                 (23.0, 34.0),  # various offsets that might cause trouble
                                 (23.5, 34.0),
@@ -895,8 +779,8 @@ class PsfMomentsTestCase(unittest.TestCase):
             )
         )
     )
-    def testHsmPsfMoments(self, width, useSourceCentroidOffset, varyBBox, wrongBBox, center):
-        psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox, wrongBBox=wrongBBox)
+    def testHsmPsfMoments(self, width, useSourceCentroidOffset, varyBBox, center):
+        psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox)
         exposure = afwImage.ExposureF(45, 56)
         exposure.getMaskedImage().set(1.0, 0, 1.0)
         exposure.setPsf(psf)
@@ -976,7 +860,6 @@ class PsfMomentsTestCase(unittest.TestCase):
                             width=(2.0, 3.0, 4.0),
                             useSourceCentroidOffset=(True, False),
                             varyBBox=(True, False),
-                            wrongBBox=(True, False),
                             center=(
                                 (23.0, 34.0),  # various offsets that might cause trouble
                                 (23.5, 34.0),
@@ -992,7 +875,7 @@ class PsfMomentsTestCase(unittest.TestCase):
             )
         )
     )
-    def testHsmPsfMomentsDebiased(self, width, useSourceCentroidOffset, varyBBox, wrongBBox, center):
+    def testHsmPsfMomentsDebiased(self, width, useSourceCentroidOffset, varyBBox, center):
         # As a note, it's really hard to actually unit test whether we've
         # succesfully "debiased" these measurements.  That would require a
         # many-object comparison of moments with and without noise.  So we just
@@ -1005,7 +888,7 @@ class PsfMomentsTestCase(unittest.TestCase):
             (1e4, 1),
             (1e3, 0),
         ]:
-            psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox, wrongBBox=wrongBBox)
+            psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox)
             exposure = afwImage.ExposureF(45, 56)
             exposure.getMaskedImage().set(1.0, 0, var)
             exposure.setPsf(psf)

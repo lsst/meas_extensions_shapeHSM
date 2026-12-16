@@ -662,12 +662,11 @@ class PyGaussianPsf(afwDetection.Psf):
     # via interpolation.  This is a subminimal implementation.  It works for the
     # tests here but isn't fully functional as a Psf class.
 
-    def __init__(self, width, height, sigma, varyBBox=False, wrongBBox=False):
+    def __init__(self, width, height, sigma, varyBBox=False):
         afwDetection.Psf.__init__(self, isFixed=not varyBBox)
         self.dimensions = geom.Extent2I(width, height)
         self.sigma = sigma
         self.varyBBox = varyBBox  # To address DM-29863
-        self.wrongBBox = wrongBBox  # To address DM-30426
 
     def _doComputeKernelImage(self, position=None, color=None):
         bbox = self.computeBBox(position, color)
@@ -680,13 +679,6 @@ class PyGaussianPsf(afwDetection.Psf):
 
     def _doComputeImage(self, position=None, color=None):
         bbox = self.computeBBox(position, color)
-        if self.wrongBBox:
-            # For DM-30426:
-            # Purposely make computeImage.getBBox() and computeBBox()
-            # inconsistent.  Old shapeHSM code attempted to infer the former
-            # from the latter, but was unreliable.  New code infers the former
-            # directly, so this inconsistency no longer breaks things.
-            bbox.shift(geom.Extent2I(1, 2))
         img = afwImage.Image(bbox, dtype=np.float64)
         y, x = np.ogrid[float(bbox.minY) : bbox.maxY + 1, bbox.minX : bbox.maxX + 1]
         x -= position.x - np.floor(position.x + 0.5)
@@ -768,7 +760,6 @@ class PsfMomentsTestCase(unittest.TestCase):
                             width=(2.0, 3.0, 4.0, 10.0, 40.0, 100.0),
                             useSourceCentroidOffset=(True, False),
                             varyBBox=(True, False),
-                            wrongBBox=(True, False),
                             center=(
                                 (23.0, 34.0),  # various offsets that might cause trouble
                                 (23.5, 34.0),
@@ -788,8 +779,8 @@ class PsfMomentsTestCase(unittest.TestCase):
             )
         )
     )
-    def testHsmPsfMoments(self, width, useSourceCentroidOffset, varyBBox, wrongBBox, center):
-        psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox, wrongBBox=wrongBBox)
+    def testHsmPsfMoments(self, width, useSourceCentroidOffset, varyBBox, center):
+        psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox)
         exposure = afwImage.ExposureF(45, 56)
         exposure.getMaskedImage().set(1.0, 0, 1.0)
         exposure.setPsf(psf)
@@ -869,7 +860,6 @@ class PsfMomentsTestCase(unittest.TestCase):
                             width=(2.0, 3.0, 4.0),
                             useSourceCentroidOffset=(True, False),
                             varyBBox=(True, False),
-                            wrongBBox=(True, False),
                             center=(
                                 (23.0, 34.0),  # various offsets that might cause trouble
                                 (23.5, 34.0),
@@ -885,7 +875,7 @@ class PsfMomentsTestCase(unittest.TestCase):
             )
         )
     )
-    def testHsmPsfMomentsDebiased(self, width, useSourceCentroidOffset, varyBBox, wrongBBox, center):
+    def testHsmPsfMomentsDebiased(self, width, useSourceCentroidOffset, varyBBox, center):
         # As a note, it's really hard to actually unit test whether we've
         # succesfully "debiased" these measurements.  That would require a
         # many-object comparison of moments with and without noise.  So we just
@@ -898,7 +888,7 @@ class PsfMomentsTestCase(unittest.TestCase):
             (1e4, 1),
             (1e3, 0),
         ]:
-            psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox, wrongBBox=wrongBBox)
+            psf = PyGaussianPsf(35, 35, width, varyBBox=varyBBox)
             exposure = afwImage.ExposureF(45, 56)
             exposure.getMaskedImage().set(1.0, 0, var)
             exposure.setPsf(psf)
